@@ -61,7 +61,7 @@ jobs:
           test -d "$app"
           test -x "$app/Contents/MacOS/voicetype"
           file "$app/Contents/MacOS/voicetype"
-          lipo -verify_arch ${{ matrix.arch }} "$app/Contents/MacOS/voicetype"
+          lipo "$app/Contents/MacOS/voicetype" -verify_arch ${{ matrix.arch }}
           /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist"
           test -f "$app/Contents/Resources/models/SHA256SUMS.txt"
           (cd "$app/Contents/Resources/models" && shasum -a 256 -c SHA256SUMS.txt)
