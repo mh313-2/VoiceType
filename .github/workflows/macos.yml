@@ -1,0 +1,80 @@
+name: macOS preview
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['docs/**', 'README.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: macos-preview-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare Rust and npm
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+          npm install --no-audit --no-fund
+      - name: Prepare app resources
+        run: |
+          python3 scripts/icon.py
+          npm run tauri icon -- icon.png
+          bash scripts/models.sh
+      - name: Test frontend and speech engine
+        env:
+          VOICETYPE_TEST_MODELS: ${{ github.workspace }}/src-tauri/models
+        run: |
+          npm test
+          npm run build
+          cargo test -p voicetype-speech --release --locked || {
+            test ! -f Cargo.lock
+            cargo generate-lockfile
+            cargo test -p voicetype-speech --release --locked
+          }
+      - name: Build disk image
+        run: npm run tauri build -- --target ${{ matrix.target }}
+      - name: Validate package
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=target/${{ matrix.target }}/release/bundle
+          app="$base/macos/VoiceType.app"
+          test -d "$app"
+          test -x "$app/Contents/MacOS/voicetype"
+          file "$app/Contents/MacOS/voicetype"
+          lipo -verify_arch ${{ matrix.arch }} "$app/Contents/MacOS/voicetype"
+          /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist"
+          test -f "$app/Contents/Resources/models/SHA256SUMS.txt"
+          (cd "$app/Contents/Resources/models" && shasum -a 256 -c SHA256SUMS.txt)
+          dmg=$(find "$base/dmg" -maxdepth 1 -name '*.dmg' -print -quit)
+          test -n "$dmg"
+          hdiutil verify "$dmg"
+          mkdir -p release
+          cp "$dmg" "release/VoiceType-0.1.0-${{ matrix.arch }}.dmg"
+          (cd release && shasum -a 256 *.dmg > "VoiceType-0.1.0-${{ matrix.arch }}.sha256")
+          cp Cargo.lock package-lock.json release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VoiceType-macOS-${{ matrix.arch }}
+          path: release/
+          if-no-files-found: error
+          retention-days: 30
