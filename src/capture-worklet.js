@@ -1,0 +1,1 @@
+class Capture extends AudioWorkletProcessor{constructor(){super();this.active=true;this.port.onmessage=e=>{if(e.data==='stop'){this.active=false;this.port.postMessage({done:true});}};}process(inputs){if(this.active&&inputs[0]?.[0]){let a=inputs[0][0].slice();this.port.postMessage({data:a},[a.buffer]);}return true;}}registerProcessor('voicetype-capture',Capture);

@@ -1,5 +1,5 @@
 # VoiceType
 
-Offline-first, Telegram-inspired dictation using tinyasr. macOS first; shared Rust engine and Svelte UI. Initial preview: explicit microphone recording, local transcription, editable text and copy. System-wide insertion and background shortcuts are future milestones.
+macOS preview: local tinyasr dictation with a shared Svelte UI. [Builds](https://github.com/mh313-2/VoiceType/actions). See docs/acceptance.md for scope. Preview is not Developer ID notarized. The project is GPL-3.0-or-later and uses tinyasr (https://github.com/dkaraush/tinyasr), including its model files and Silero VAD. Upstream revision: 70ba462fabf7683f1da0252f8223a94396aca4f6.
 
-Build artifacts: [GitHub Actions](https://github.com/mh313-2/VoiceType/actions). Preview disk images are not Developer ID notarized. Source is intended for GPL-3.0-or-later distribution with upstream tinyasr. See upstream license and model attribution at https://github.com/dkaraush/tinyasr.
+Development: npm install; python3 scripts/icon.py; npm run tauri icon -- icon.png; bash scripts/models.sh; npm test; npm run tauri dev.

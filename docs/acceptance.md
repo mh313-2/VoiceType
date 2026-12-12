@@ -1,0 +1,2 @@
+# Preview acceptance
+Automated: JS unit tests, Rust tests including loading the bundled model and decoding silence, frontend build, DMG creation, disk image integrity, executable architecture, Info.plist microphone usage, and checksum. Manual on real Mac: install by dragging to Applications; launch; grant mic access; English and Persian speech; stop, cancel, copy; test offline. Global shortcut, target-app insertion, true native glass, live partials and notarization are not in this preview.

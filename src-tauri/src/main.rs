@@ -1,0 +1,7 @@
+#![cfg_attr(not(debug_assertions),windows_subsystem="windows")]
+use std::path::PathBuf;use tauri::Manager;
+#[derive(serde::Serialize)]struct ModelStatus{directory:String,available:Vec<String>}
+fn dirs(app:&tauri::AppHandle)->Result<(PathBuf,PathBuf),String>{let custom=app.path().app_data_dir().map_err(|e|e.to_string())?.join("models");std::fs::create_dir_all(&custom).map_err(|e|e.to_string())?;let bundled=app.path().resource_dir().map_err(|e|e.to_string())?.join("models");Ok((custom,bundled))}
+#[tauri::command]fn model_status(app:tauri::AppHandle)->Result<ModelStatus,String>{let (custom,bundled)=dirs(&app)?;let available=["en","fa","de","fr"].into_iter().filter(|l|voicetype_speech::available(&custom,l)||voicetype_speech::available(&bundled,l)).map(String::from).collect();Ok(ModelStatus{directory:custom.to_string_lossy().into_owned(),available})}
+#[tauri::command]async fn transcribe(app:tauri::AppHandle,samples:Vec<f32>,language:String)->Result<String,String>{let (custom,bundled)=dirs(&app)?;let dir=if voicetype_speech::available(&custom,&language){custom}else{bundled};tauri::async_runtime::spawn_blocking(move||voicetype_speech::transcribe(&dir,&language,&samples)).await.map_err(|e|e.to_string())?}
+fn main(){tauri::Builder::default().invoke_handler(tauri::generate_handler![model_status,transcribe]).run(tauri::generate_context!()).expect("VoiceType startup failed");}
