@@ -24,7 +24,7 @@ concurrency:
 jobs:
   publish:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
@@ -43,10 +43,9 @@ jobs:
           source_sha=$(jq -r '.head_sha' <<< "$run")
           [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]]
           echo "SOURCE_SHA=$source_sha" >> "$GITHUB_ENV"
-          if gh release view "v$VERSION" >/dev/null 2>&1; then
-            echo "::error::Release already exists; refusing to overwrite it."
-            exit 1
-          fi
+          comparison=$(gh api "repos/$GH_REPO/compare/$source_sha...$GITHUB_SHA")
+          jq -e '(.status == "ahead" or .status == "identical") and (.files | length < 300) and all(.files[]; .filename == ".github/workflows/release.yml" or .filename == ".github/workflows/macos.yml")' <<< "$comparison" >/dev/null
+          echo "RELEASE_TAG=macos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
       - name: Retrieve and verify both installers
         shell: bash
         run: |
@@ -86,10 +85,10 @@ jobs:
 
           Both architectures passed automated build, model loading, architecture, bundled model checksum and disk image integrity checks. SHA-256 checksums and dependency lockfiles are attached.
 
-          Source commit: $SOURCE_SHA
+          Source build commit: $SOURCE_SHA
+          Release tag commit: $GITHUB_SHA (CI-only changes verified)
           Build: https://github.com/$GH_REPO/actions/runs/$BUILD_RUN
           License: GPL-3.0-or-later; includes tinyasr.
           EOF
-          gh release create "v$VERSION" --target "$SOURCE_SHA" --title "VoiceType $VERSION — macOS Preview" --notes-file notes.md --draft --prerelease dist/*
-          gh release edit "v$VERSION" --draft=false
-          gh release view "v$VERSION" --json url,isDraft,isPrerelease,assets
+          gh release create "$RELEASE_TAG" dist/* --target "$GITHUB_SHA" --title "VoiceType $VERSION — macOS Preview" --notes-file notes.md --prerelease
+          gh release view "$RELEASE_TAG" --json url,isDraft,isPrerelease,assets
