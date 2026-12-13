@@ -1,0 +1,95 @@
+name: Publish macOS release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release.yml']
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Successful macOS preview workflow run ID
+        required: true
+        default: '49041090755'
+        type: string
+      version:
+        description: Version matching the built installer filenames
+        required: true
+        default: '0.1.0'
+        type: string
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: voicetype-macos-release
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_RUN: ${{ inputs.build_run_id || '49041090755' }}
+      VERSION: ${{ inputs.version || '0.1.0' }}
+    steps:
+      - name: Verify source build
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]]
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          run=$(gh api "repos/$GH_REPO/actions/runs/$BUILD_RUN")
+          jq -e --arg repo "$GH_REPO" '.conclusion == "success" and .head_branch == "main" and .event == "push" and .path == ".github/workflows/macos.yml" and .head_repository.full_name == $repo' <<< "$run" >/dev/null
+          source_sha=$(jq -r '.head_sha' <<< "$run")
+          [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "SOURCE_SHA=$source_sha" >> "$GITHUB_ENV"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "::error::Release already exists; refusing to overwrite it."
+            exit 1
+          fi
+      - name: Retrieve and verify both installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for arch in arm64 x86_64; do
+            gh run download "$BUILD_RUN" --name "VoiceType-macOS-$arch" --dir "download/$arch"
+            name="VoiceType-$VERSION-$arch"
+            (
+              cd "download/$arch"
+              test -s "$name.dmg"
+              test -s "$name.sha256"
+              expected=$(awk 'NR==1 {print $1}' "$name.sha256")
+              [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]]
+              actual=$(sha256sum "$name.dmg" | cut -d' ' -f1)
+              test "$actual" = "$expected"
+            )
+            cp "download/$arch/$name.dmg" dist/
+            cp "download/$arch/$name.sha256" dist/
+            cp "download/$arch/Cargo.lock" "dist/Cargo-$arch.lock"
+            cp "download/$arch/package-lock.json" "dist/package-lock-$arch.json"
+          done
+      - name: Publish preview release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > notes.md <<EOF
+          First installable macOS preview of VoiceType.
+
+          **Choose your installer**
+          - Apple Silicon (M-series): VoiceType-$VERSION-arm64.dmg
+          - Intel: VoiceType-$VERSION-x86_64.dmg
+
+          Open the DMG, drag VoiceType to Applications, then open the app and grant microphone access when prompted. Models for English, Persian, German and French are included.
+
+          **Preview limitations:** not Developer ID signed or notarized; macOS may block opening by default. Only use this build if you trust its source and have verified its checksum. Actual microphone behavior is not yet manually verified. Global shortcuts, automatic insertion and live partial transcription are not included.
+
+          Both architectures passed automated build, model loading, architecture, bundled model checksum and disk image integrity checks. SHA-256 checksums and dependency lockfiles are attached.
+
+          Source commit: $SOURCE_SHA
+          Build: https://github.com/$GH_REPO/actions/runs/$BUILD_RUN
+          License: GPL-3.0-or-later; includes tinyasr.
+          EOF
+          gh release create "v$VERSION" --target "$SOURCE_SHA" --title "VoiceType $VERSION — macOS Preview" --notes-file notes.md --draft --prerelease dist/*
+          gh release edit "v$VERSION" --draft=false
+          gh release view "v$VERSION" --json url,isDraft,isPrerelease,assets
