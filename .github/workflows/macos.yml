@@ -50,27 +50,58 @@ jobs:
             cargo generate-lockfile
             cargo test -p voicetype-speech --release --locked
           }
-      - name: Build disk image
-        run: npm run tauri build -- --target ${{ matrix.target }}
-      - name: Validate package
+      - name: Build application bundle
+        run: npm run tauri build -- --target ${{ matrix.target }} --bundles app
+      - name: Sign and validate distributed app
         shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          base=target/${{ matrix.target }}/release/bundle
+          base="target/$TARGET/release/bundle"
           app="$base/macos/VoiceType.app"
+          name="VoiceType-0.1.0-r2-$ARCH"
           test -d "$app"
-          test -x "$app/Contents/MacOS/voicetype"
-          file "$app/Contents/MacOS/voicetype"
-          lipo "$app/Contents/MacOS/voicetype" -verify_arch ${{ matrix.arch }}
-          /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$app/Contents/Info.plist"
-          test -f "$app/Contents/Resources/models/SHA256SUMS.txt"
-          (cd "$app/Contents/Resources/models" && shasum -a 256 -c SHA256SUMS.txt)
-          dmg=$(find "$base/dmg" -maxdepth 1 -name '*.dmg' -print -quit)
-          test -n "$dmg"
-          hdiutil verify "$dmg"
+          codesign --force --sign - "$app"
+          validate_app() {
+            local candidate="$1"
+            test -x "$candidate/Contents/MacOS/voicetype"
+            lipo "$candidate/Contents/MacOS/voicetype" -verify_arch "$ARCH"
+            codesign --verify --deep --strict --verbose=2 "$candidate"
+            /usr/libexec/PlistBuddy -c 'Print :NSMicrophoneUsageDescription' "$candidate/Contents/Info.plist"
+            test -f "$candidate/Contents/Resources/models/SHA256SUMS.txt"
+            (cd "$candidate/Contents/Resources/models" && shasum -a 256 -c SHA256SUMS.txt)
+          }
+          validate_app "$app"
+          codesign -dv --verbose=4 "$app" 2>&1
           mkdir -p release
-          cp "$dmg" "release/VoiceType-0.1.0-${{ matrix.arch }}.dmg"
-          (cd release && shasum -a 256 *.dmg > "VoiceType-0.1.0-${{ matrix.arch }}.sha256")
+          stage=$(mktemp -d)
+          mount=$(mktemp -d)
+          roundtrip=$(mktemp -d)
+          cleanup() {
+            if mount | grep -F " on $mount " >/dev/null; then hdiutil detach "$mount" || true; fi
+            rm -rf "$stage" "$roundtrip"
+            rmdir "$mount" || true
+          }
+          trap cleanup EXIT
+          ditto "$app" "$stage/VoiceType.app"
+          validate_app "$stage/VoiceType.app"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -volname VoiceType -srcfolder "$stage" -format UDZO -ov "release/$name.dmg"
+          hdiutil verify "release/$name.dmg"
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "release/$name.dmg"
+          validate_app "$mount/VoiceType.app"
+          ditto "$mount/VoiceType.app" "$roundtrip/VoiceType.app"
+          validate_app "$roundtrip/VoiceType.app"
+          hdiutil detach "$mount"
+          rm -rf "$roundtrip/VoiceType.app"
+          ditto -c -k --keepParent "$app" "release/$name.zip"
+          ditto -x -k "release/$name.zip" "$roundtrip"
+          validate_app "$roundtrip/VoiceType.app"
+          echo "Gatekeeper assessment (diagnostic; preview is not notarized):"
+          spctl --assess --type execute --verbose=4 "$roundtrip/VoiceType.app" || true
+          (cd release && shasum -a 256 "$name.dmg" "$name.zip" > "$name.sha256")
           cp Cargo.lock package-lock.json release/
       - uses: actions/upload-artifact@v4
         with:
@@ -78,3 +109,46 @@ jobs:
           path: release/
           if-no-files-found: error
           retention-days: 30
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoiceType-macOS-arm64
+          path: download/arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: VoiceType-macOS-x86_64
+          path: download/x86_64
+      - name: Publish validated packaging revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir dist
+          for arch in arm64 x86_64; do
+            name="VoiceType-0.1.0-r2-$arch"
+            (cd "download/$arch" && sha256sum -c "$name.sha256")
+            cp "download/$arch/$name.dmg" "download/$arch/$name.zip" "download/$arch/$name.sha256" dist/
+            cp "download/$arch/Cargo.lock" "dist/Cargo-$arch.lock"
+            cp "download/$arch/package-lock.json" "dist/package-lock-$arch.json"
+          done
+          cat > notes.md <<EOF
+          VoiceType 0.1.0 — packaging revision 2.
+
+          Replaces the original preview package. Explicit ad-hoc signing, strict code-signature verification after DMG mounting and installation copy, and ZIP extraction verification. Both architectures are validated before publication.
+
+          Choose arm64 for Apple Silicon or x86_64 for Intel. DMG and ZIP are alternative formats containing the same app. Checksums are included.
+
+          This is a personal-testing prerelease, not Developer ID signed or notarized. Gatekeeper may still reject the app. Do not override a damaged or malware warning. Real-device launch and microphone validation remain pending. Global shortcuts and system-wide text insertion are not included.
+
+          Build: https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID
+          Source: $GITHUB_SHA
+          License: GPL-3.0-or-later; includes tinyasr.
+          EOF
+          gh release create "macos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" dist/* --target "$GITHUB_SHA" --title "VoiceType 0.1.0 — Packaging Fix 2" --notes-file notes.md --prerelease
