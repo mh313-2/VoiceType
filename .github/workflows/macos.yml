@@ -2,7 +2,7 @@ name: macOS preview
 on:
   push:
     branches: [main]
-    paths-ignore: ['docs/**', 'README.md']
+    paths-ignore: ['docs/**', 'README.md', '.github/workflows/release.yml']
   workflow_dispatch:
 permissions:
   contents: read
